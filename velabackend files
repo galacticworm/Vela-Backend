@@ -1,0 +1,1656 @@
+vela-backend/
+  package.json
+  .env.example
+  src/
+    server.js
+    config/
+      env.js
+      db.js
+    models/
+      User.js
+      Match.js
+      Event.js
+      TrustEvent.js
+      MembershipTier.js
+    controllers/
+      authController.js
+      userController.js
+      matchController.js
+      eventController.js
+      healthController.js
+    routes/
+      index.js
+      authRoutes.js
+      userRoutes.js
+      matchRoutes.js
+      eventRoutes.js
+      healthRoutes.js
+    middleware/
+      authMiddleware.js
+      errorMiddleware.js
+    services/
+      echoEngine.js
+      trustTokenEngine.js
+      paymentService.js
+    utils/
+      apiResponse.js
+      logger.js
+2. Root files
+/package.json
+json
+Copy code
+{
+  "name": "vela-backend",
+  "version": "1.0.0",
+  "description": "VELA luxury members-only dating platform backend",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "lint": "eslint ."
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "compression": "^1.7.4",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "helmet": "^7.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.5.1",
+    "morgan": "^1.10.0",
+    "stripe": "^16.0.0"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "nodemon": "^3.1.0"
+  }
+}
+/.env.example
+bash
+Copy code
+# Server
+PORT=4000
+NODE_ENV=development
+
+# MongoDB
+MONGO_URI=mongodb+srv://username:password@cluster0.mongodb.net/vela
+
+# JWT
+JWT_SECRET=super-secret-jwt-key-change-me
+JWT_EXPIRES_IN=7d
+
+# CORS / Frontend
+CLIENT_URL=https://your-frontend.vercel.app
+
+# Stripe
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+
+# App
+FOUNDING_MEMBER_PRICE_ID=price_123
+INNER_CIRCLE_PRICE_ID=price_456
+CORE_PRICE_ID=price_789
+CONCIERGE_PRICE_ID=price_abc
+3. Config
+/src/config/env.js
+js
+Copy code
+import dotenv from "dotenv";
+
+dotenv.config();
+
+export const config = {
+  port: process.env.PORT || 4000,
+  nodeEnv: process.env.NODE_ENV || "development",
+  mongoUri: process.env.MONGO_URI,
+  jwtSecret: process.env.JWT_SECRET,
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
+  clientUrl: process.env.CLIENT_URL,
+  stripeSecretKey: process.env.STRIPE_SECRET_KEY,
+  stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+  foundingMemberPriceId: process.env.FOUNDING_MEMBER_PRICE_ID,
+  innerCirclePriceId: process.env.INNER_CIRCLE_PRICE_ID,
+  corePriceId: process.env.CORE_PRICE_ID,
+  conciergePriceId: process.env.CONCIERGE_PRICE_ID
+};
+
+if (!config.mongoUri) {
+  console.warn("[config] MONGO_URI is not set.");
+}
+/src/config/db.js
+js
+Copy code
+import mongoose from "mongoose";
+import { config } from "./env.js";
+
+export const connectDB = async () => {
+  try {
+    await mongoose.connect(config.mongoUri, {
+      dbName: "vela"
+    });
+    console.log("[db] Connected to MongoDB");
+  } catch (err) {
+    console.error("[db] MongoDB connection error:", err.message);
+    process.exit(1);
+  }
+};
+4. Utils
+/src/utils/apiResponse.js
+js
+Copy code
+export const success = (res, data = {}, message = "OK", statusCode = 200) => {
+  return res.status(statusCode).json({
+    success: true,
+    message,
+    data
+  });
+};
+
+export const error = (res, message = "Something went wrong", statusCode = 500, details = null) => {
+  return res.status(statusCode).json({
+    success: false,
+    message,
+    details
+  });
+};
+/src/utils/logger.js
+js
+Copy code
+export const logger = {
+  info: (...args) => console.log("[info]", ...args),
+  warn: (...args) => console.warn("[warn]", ...args),
+  error: (...args) => console.error("[error]", ...args)
+};
+5. Middleware
+/src/middleware/authMiddleware.js
+js
+Copy code
+import jwt from "jsonwebtoken";
+import { config } from "../config/env.js";
+import { User } from "../models/User.js";
+
+export const requireAuth = async (req, res, next) => {
+  try {
+    const header = req.headers.authorization || "";
+    const token = header.startsWith("Bearer ") ? header.split(" ")[1] : null;
+
+    if (!token) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    const payload = jwt.verify(token, config.jwtSecret);
+    const user = await User.findById(payload.sub);
+
+    if (!user) {
+      return res.status(401).json({ success: false, message: "User not found" });
+    }
+
+    req.user = user;
+    next();
+  } catch (err) {
+    return res.status(401).json({ success: false, message: "Invalid token" });
+  }
+};
+/src/middleware/errorMiddleware.js
+js
+Copy code
+import { logger } from "../utils/logger.js";
+
+export const notFoundHandler = (req, res, next) => {
+  res.status(404).json({
+    success: false,
+    message: "Route not found"
+  });
+};
+
+export const errorHandler = (err, req, res, next) => {
+  logger.error("Unhandled error:", err);
+
+  const status = err.status || 500;
+  res.status(status).json({
+    success: false,
+    message: err.message || "Internal server error"
+  });
+};
+6. Models
+/src/models/User.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const membershipTiers = ["INCEPTION", "CORE", "INNER_CIRCLE", "CONCIERGE", "FOUNDING_MEMBER"];
+
+const personalitySchema = new mongoose.Schema(
+  {
+    introversion: { type: Number, min: 0, max: 100, default: 50 },
+    structure: { type: Number, min: 0, max: 100, default: 50 },
+    spontaneity: { type: Number, min: 0, max: 100, default: 50 },
+    emotionalIntensity: { type: Number, min: 0, max: 100, default: 50 }
+  },
+  { _id: false }
+);
+
+const userSchema = new mongoose.Schema(
+  {
+    email: { type: String, unique: true, required: true, lowercase: true, trim: true },
+    passwordHash: { type: String, required: true },
+    firstName: { type: String },
+    lastName: { type: String },
+    gender: { type: String },
+    interestedIn: [{ type: String }],
+    bio: { type: String },
+
+    membershipTier: {
+      type: String,
+      enum: membershipTiers,
+      default: "INCEPTION"
+    },
+    membershipExpiresAt: { type: Date },
+
+    trustScore: { type: Number, default: 100, min: 0, max: 200 },
+
+    personality: personalitySchema,
+
+    onboardingCompleted: { type: Boolean, default: false },
+
+    isBlurredProfile: { type: Boolean, default: true }, // Inception / freemium behavior
+
+    createdAt: { type: Date, default: Date.now }
+  },
+  { timestamps: true }
+);
+
+export const User = mongoose.model("User", userSchema);
+/src/models/Match.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const matchSchema = new mongoose.Schema(
+  {
+    userA: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    userB: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    echoScore: { type: Number, min: 0, max: 100 },
+    isMysteryMatch: { type: Boolean, default: false },
+    status: {
+      type: String,
+      enum: ["PENDING", "ACCEPTED", "DECLINED"],
+      default: "PENDING"
+    },
+    createdByEvent: { type: String } // Reveal Night, Temptation Tuesday, etc.
+  },
+  { timestamps: true }
+);
+
+export const Match = mongoose.model("Match", matchSchema);
+/src/models/Event.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const eventSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true }, // Reveal Night, Temptation Tuesday, etc.
+    type: { type: String, required: true },
+    description: { type: String },
+    startsAt: { type: Date, required: true },
+    endsAt: { type: Date, required: true },
+    isActive: { type: Boolean, default: true }
+  },
+  { timestamps: true }
+);
+
+export const Event = mongoose.model("Event", eventSchema);
+/src/models/TrustEvent.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const trustEventSchema = new mongoose.Schema(
+  {
+    user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    type: {
+      type: String,
+      enum: [
+        "COMPLIMENT_RECEIVED",
+        "GHOSTING",
+        "REPORT_RECEIVED",
+        "REPORT_UPHELD",
+        "REPORT_DISMISSED",
+        "POSITIVE_FEEDBACK"
+      ],
+      required: true
+    },
+    delta: { type: Number, required: true },
+    meta: { type: Object }
+  },
+  { timestamps: true }
+);
+
+export const TrustEvent = mongoose.model("TrustEvent", trustEventSchema);
+/src/models/MembershipTier.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const membershipTierSchema = new mongoose.Schema(
+  {
+    name: { type: String, unique: true, required: true },
+    pricePerMonth: { type: Number, required: true },
+    stripePriceId: { type: String },
+    features: [{ type: String }],
+    isFounding: { type: Boolean, default: false }
+  },
+  { timestamps: true }
+);
+
+export const MembershipTier = mongoose.model("MembershipTier", membershipTierSchema);
+7. Services
+/src/services/echoEngine.js
+js
+Copy code
+// Simple opposites-based ECHO engine; can be tuned later.
+export const calculateEchoScore = (userA, userB) => {
+  const traits = ["introversion", "structure", "spontaneity", "emotionalIntensity"];
+
+  let total = 0;
+  let count = 0;
+
+  for (const trait of traits) {
+    const a = userA.personality?.[trait];
+    const b = userB.personality?.[trait];
+    if (typeof a === "number" && typeof b === "number") {
+      const diff = Math.abs(a - (100 - b)); // opposite alignment
+      const traitScore = Math.max(0, 100 - diff); // closer to perfect opposite => higher score
+      total += traitScore;
+      count++;
+    }
+  }
+
+  if (count === 0) return 0;
+  return Math.round(total / count);
+};
+/src/services/trustTokenEngine.js
+js
+Copy code
+import { TrustEvent } from "../models/TrustEvent.js";
+import { User } from "../models/User.js";
+
+const CLAMP = (value, min, max) => Math.min(max, Math.max(min, value));
+
+export const recordTrustEvent = async (userId, type, delta, meta = {}) => {
+  const event = await TrustEvent.create({ user: userId, type, delta, meta });
+
+  const user = await User.findById(userId);
+  if (!user) return event;
+
+  const newScore = CLAMP((user.trustScore || 100) + delta, 0, 200);
+  user.trustScore = newScore;
+  await user.save();
+
+  return event;
+};
+
+// Simple decay mechanism — you can wire this to a cron later if desired.
+export const applyTrustDecay = async () => {
+  const users = await User.find({});
+  const DECAY_PER_MONTH = -2; // small decay if totally inactive
+
+  const updates = users.map(async (user) => {
+    const lastUpdated = user.updatedAt || user.createdAt;
+    const months =
+      (Date.now() - lastUpdated.getTime()) / (1000 * 60 * 60 * 24 * 30);
+
+    if (months > 1) {
+      const delta = Math.floor(months * DECAY_PER_MONTH);
+      user.trustScore = CLAMP((user.trustScore || 100) + delta, 0, 200);
+      return user.save();
+    }
+    return null;
+  });
+
+  await Promise.all(updates);
+};
+/src/services/paymentService.js
+js
+Copy code
+import Stripe from "stripe";
+import { config } from "../config/env.js";
+
+const stripe = config.stripeSecretKey ? new Stripe(config.stripeSecretKey) : null;
+
+export const createCheckoutSession = async ({ priceId, customerEmail, successUrl, cancelUrl }) => {
+  if (!stripe) {
+    throw new Error("Stripe is not configured");
+  }
+
+  const session = await stripe.checkout.sessions.create({
+    mode: "subscription",
+    line_items: [
+      {
+        price: priceId,
+        quantity: 1
+      }
+    ],
+    customer_email: customerEmail,
+    success_url: successUrl,
+    cancel_url: cancelUrl
+  });
+
+  return session;
+};
+8. Controllers
+/src/controllers/healthController.js
+js
+Copy code
+import { success } from "../utils/apiResponse.js";
+
+export const getHealth = async (req, res) => {
+  return success(res, { uptime: process.uptime(), timestamp: new Date() }, "Vela backend is healthy");
+};
+/src/controllers/authController.js
+js
+Copy code
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { User } from "../models/User.js";
+import { config } from "../config/env.js";
+import { success, error } from "../utils/apiResponse.js";
+
+const signToken = (user) => {
+  return jwt.sign(
+    {
+      sub: user._id.toString(),
+      tier: user.membershipTier
+    },
+    config.jwtSecret,
+    { expiresIn: config.jwtExpiresIn }
+  );
+};
+
+export const register = async (req, res) => {
+  try {
+    const { email, password, firstName, lastName } = req.body;
+
+    const existing = await User.findOne({ email });
+    if (existing) {
+      return error(res, "Email already in use", 409);
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const user = await User.create({
+      email,
+      passwordHash,
+      firstName,
+      lastName,
+      membershipTier: "INCEPTION",
+      isBlurredProfile: true
+    });
+
+    const token = signToken(user);
+
+    return success(
+      res,
+      {
+        token,
+        user: {
+          id: user._id,
+          email: user.email,
+          membershipTier: user.membershipTier,
+          trustScore: user.trustScore
+        }
+      },
+      "Registered",
+      201
+    );
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+
+export const login = async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      return error(res, "Invalid credentials", 401);
+    }
+
+    const ok = await bcrypt.compare(password, user.passwordHash);
+    if (!ok) {
+      return error(res, "Invalid credentials", 401);
+    }
+
+    const token = signToken(user);
+
+    return success(res, {
+      token,
+      user: {
+        id: user._id,
+        email: user.email,
+        membershipTier: user.membershipTier,
+        trustScore: user.trustScore
+      }
+    });
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+/src/controllers/userController.js
+js
+Copy code
+import { User } from "../models/User.js";
+import { success, error } from "../utils/apiResponse.js";
+
+export const getMe = async (req, res) => {
+  const user = req.user;
+  return success(res, {
+    id: user._id,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    membershipTier: user.membershipTier,
+    trustScore: user.trustScore,
+    personality: user.personality,
+    onboardingCompleted: user.onboardingCompleted
+  });
+};
+
+export const updateProfile = async (req, res) => {
+  try {
+    const allowed = [
+      "firstName",
+      "lastName",
+      "bio",
+      "gender",
+      "interestedIn",
+      "personality",
+      "onboardingCompleted"
+    ];
+
+    const updates = {};
+    for (const key of allowed) {
+      if (key in req.body) updates[key] = req.body[key];
+    }
+
+    const updated = await User.findByIdAndUpdate(req.user._id, updates, {
+      new: true
+    });
+
+    return success(res, updated, "Profile updated");
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+/src/controllers/matchController.js
+js
+Copy code
+import { User } from "../models/User.js";
+import { Match } from "../models/Match.js";
+import { calculateEchoScore } from "../services/echoEngine.js";
+import { success, error } from "../utils/apiResponse.js";
+
+export const getEchoMatches = async (req, res) => {
+  try {
+    const me = await User.findById(req.user._id);
+    const others = await User.find({
+      _id: { $ne: me._id },
+      onboardingCompleted: true
+    });
+
+    const scored = others.map((other) => ({
+      user: other,
+      echoScore: calculateEchoScore(me, other)
+    }));
+
+    scored.sort((a, b) => b.echoScore - a.echoScore);
+
+    // Apply Inception freemium visibility:
+    // If user is still on INCEPTION, they get basic metadata & blurred state.
+    const isInception = me.membershipTier === "INCEPTION";
+
+    const matches = scored.slice(0, 50).map((item) => {
+      const base = {
+        id: item.user._id,
+        echoScore: item.echoScore,
+        membershipTier: item.user.membershipTier
+      };
+
+      if (isInception) {
+        return {
+          ...base,
+          firstName: item.user.firstName ? item.user.firstName[0] : null,
+          blurred: true
+        };
+      }
+
+      return {
+        ...base,
+        firstName: item.user.firstName,
+        lastName: item.user.lastName,
+        bio: item.user.bio,
+        blurred: false
+      };
+    });
+
+    return success(res, { matches });
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+
+export const createMysteryMatch = async (req, res) => {
+  try {
+    const me = req.user;
+    const { targetUserId, eventName } = req.body;
+
+    const target = await User.findById(targetUserId);
+    if (!target) return error(res, "Target user not found", 404);
+
+    const echoScore = calculateEchoScore(me, target);
+
+    const match = await Match.create({
+      userA: me._id,
+      userB: target._id,
+      echoScore,
+      isMysteryMatch: true,
+      createdByEvent: eventName || "Mystery Match"
+    });
+
+    return success(res, match, "Mystery match created", 201);
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+/src/controllers/eventController.js
+js
+Copy code
+import { Event } from "../models/Event.js";
+import { success, error } from "../utils/apiResponse.js";
+
+export const createEvent = async (req, res) => {
+  try {
+    const { name, type, description, startsAt, endsAt } = req.body;
+
+    const event = await Event.create({
+      name,
+      type,
+      description,
+      startsAt,
+      endsAt,
+      isActive: true
+    });
+
+    return success(res, event, "Event created", 201);
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+
+export const listActiveEvents = async (req, res) => {
+  try {
+    const now = new Date();
+    const events = await Event.find({
+      isActive: true,
+      startsAt: { $lte: now },
+      endsAt: { $gte: now }
+    }).sort({ startsAt: 1 });
+
+    return success(res, events);
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+(You can later specialize type to values like REVEAL_NIGHT, TEMPTATION_TUESDAY, DESIRE_VAULT, etc.)
+
+9. Routes
+/src/routes/healthRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { getHealth } from "../controllers/healthController.js";
+
+const router = Router();
+
+router.get("/", getHealth);
+
+export default router;
+/src/routes/authRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { register, login } from "../controllers/authController.js";
+
+const router = Router();
+
+router.post("/register", register);
+router.post("/login", login);
+
+export default router;
+/src/routes/userRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { getMe, updateProfile } from "../controllers/userController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
+
+const router = Router();
+
+router.get("/me", requireAuth, getMe);
+router.put("/me", requireAuth, updateProfile);
+
+export default router;
+/src/routes/matchRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { getEchoMatches, createMysteryMatch } from "../controllers/matchController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
+
+const router = Router();
+
+router.get("/echo", requireAuth, getEchoMatches);
+router.post("/mystery", requireAuth, createMysteryMatch);
+
+export default router;
+/src/routes/eventRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { createEvent, listActiveEvents } from "../controllers/eventController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
+
+const router = Router();
+
+// later you can add admin guard; for now, require auth
+router.post("/", requireAuth, createEvent);
+router.get("/", requireAuth, listActiveEvents);
+
+export default router;
+/src/routes/index.js
+js
+Copy code
+import { Router } from "express";
+import healthRoutes from "./healthRoutes.js";
+import authRoutes from "./authRoutes.js";
+import userRoutes from "./userRoutes.js";
+import matchRoutes from "./matchRoutes.js";
+import eventRoutes from "./eventRoutes.js";
+
+const router = Router();
+
+router.use("/health", healthRoutes);
+router.use("/auth", authRoutes);
+router.use("/users", userRoutes);
+router.use("/matches", matchRoutes);
+router.use("/events", eventRoutes);
+
+export default router;
+10. Server bootstrap
+/src/server.js
+js
+Copy code
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import compression from "compression";
+import morgan from "morgan";
+
+import { connectDB } from "./config/db.js";
+import { config } from "./config/env.js";
+import routes from "./routes/index.js";
+import { notFoundHandler, errorHandler } from "./middleware/errorMiddleware.js";
+
+const app = express();
+
+// Core middleware
+app.use(helmet());
+app.use(compression());
+app.use(
+  cors({
+    origin: config.clientUrl || "*",
+    credentials: true
+  })
+);
+app.use(express.json({ limit: "10mb" }));
+app.use(morgan("dev"));
+
+// API routes
+app.use("/api", routes);
+
+// Health root (optional)
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "VELA backend root",
+    env: config.nodeEnv
+  });
+});
+
+// Error handlers
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+// Start
+const start = async () => {
+  await connectDB();
+  app.listen(config.port, () => {
+    console.log(`[server] VELA backend listening on port ${config.port}`);
+  });
+};
+
+start();
+  "name": "vela-backend",
+  "version": "1.0.0",
+  "description": "VELA luxury members-only dating platform backend",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "lint": "eslint ."
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "compression": "^1.7.4",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "helmet": "^7.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.5.1",
+    "morgan": "^1.10.0",
+    "stripe": "^16.0.0"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "nodemon": "^3.1.0"
+  }
+}
+/.env.example
+bash
+Copy code
+# Server
+PORT=4000
+NODE_ENV=development
+
+# MongoDB
+MONGO_URI=mongodb+srv://username:password@cluster0.mongodb.net/vela
+
+# JWT
+JWT_SECRET=super-secret-jwt-key-change-me
+JWT_EXPIRES_IN=7d
+
+# CORS / Frontend
+CLIENT_URL=https://your-frontend.vercel.app
+
+# Stripe
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+
+# App
+FOUNDING_MEMBER_PRICE_ID=price_123
+INNER_CIRCLE_PRICE_ID=price_456
+CORE_PRICE_ID=price_789
+CONCIERGE_PRICE_ID=price_abc
+3. Config
+/src/config/env.js
+js
+Copy code
+import dotenv from "dotenv";
+
+dotenv.config();
+
+export const config = {
+  port: process.env.PORT || 4000,
+  nodeEnv: process.env.NODE_ENV || "development",
+  mongoUri: process.env.MONGO_URI,
+  jwtSecret: process.env.JWT_SECRET,
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
+  clientUrl: process.env.CLIENT_URL,
+  stripeSecretKey: process.env.STRIPE_SECRET_KEY,
+  stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+  foundingMemberPriceId: process.env.FOUNDING_MEMBER_PRICE_ID,
+  innerCirclePriceId: process.env.INNER_CIRCLE_PRICE_ID,
+  corePriceId: process.env.CORE_PRICE_ID,
+  conciergePriceId: process.env.CONCIERGE_PRICE_ID
+};
+
+if (!config.mongoUri) {
+  console.warn("[config] MONGO_URI is not set.");
+}
+/src/config/db.js
+js
+Copy code
+import mongoose from "mongoose";
+import { config } from "./env.js";
+
+export const connectDB = async () => {
+  try {
+    await mongoose.connect(config.mongoUri, {
+      dbName: "vela"
+    });
+    console.log("[db] Connected to MongoDB");
+  } catch (err) {
+    console.error("[db] MongoDB connection error:", err.message);
+    process.exit(1);
+  }
+};
+4. Utils
+/src/utils/apiResponse.js
+js
+Copy code
+export const success = (res, data = {}, message = "OK", statusCode = 200) => {
+  return res.status(statusCode).json({
+    success: true,
+    message,
+    data
+  });
+};
+
+export const error = (res, message = "Something went wrong", statusCode = 500, details = null) => {
+  return res.status(statusCode).json({
+    success: false,
+    message,
+    details
+  });
+};
+/src/utils/logger.js
+js
+Copy code
+export const logger = {
+  info: (...args) => console.log("[info]", ...args),
+  warn: (...args) => console.warn("[warn]", ...args),
+  error: (...args) => console.error("[error]", ...args)
+};
+5. Middleware
+/src/middleware/authMiddleware.js
+js
+Copy code
+import jwt from "jsonwebtoken";
+import { config } from "../config/env.js";
+import { User } from "../models/User.js";
+
+export const requireAuth = async (req, res, next) => {
+  try {
+    const header = req.headers.authorization || "";
+    const token = header.startsWith("Bearer ") ? header.split(" ")[1] : null;
+
+    if (!token) {
+      return res.status(401).json({ success: false, message: "Unauthorized" });
+    }
+
+    const payload = jwt.verify(token, config.jwtSecret);
+    const user = await User.findById(payload.sub);
+
+    if (!user) {
+      return res.status(401).json({ success: false, message: "User not found" });
+    }
+
+    req.user = user;
+    next();
+  } catch (err) {
+    return res.status(401).json({ success: false, message: "Invalid token" });
+  }
+};
+/src/middleware/errorMiddleware.js
+js
+Copy code
+import { logger } from "../utils/logger.js";
+
+export const notFoundHandler = (req, res, next) => {
+  res.status(404).json({
+    success: false,
+    message: "Route not found"
+  });
+};
+
+export const errorHandler = (err, req, res, next) => {
+  logger.error("Unhandled error:", err);
+
+  const status = err.status || 500;
+  res.status(status).json({
+    success: false,
+    message: err.message || "Internal server error"
+  });
+};
+6. Models
+/src/models/User.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const membershipTiers = ["INCEPTION", "CORE", "INNER_CIRCLE", "CONCIERGE", "FOUNDING_MEMBER"];
+
+const personalitySchema = new mongoose.Schema(
+  {
+    introversion: { type: Number, min: 0, max: 100, default: 50 },
+    structure: { type: Number, min: 0, max: 100, default: 50 },
+    spontaneity: { type: Number, min: 0, max: 100, default: 50 },
+    emotionalIntensity: { type: Number, min: 0, max: 100, default: 50 }
+  },
+  { _id: false }
+);
+
+const userSchema = new mongoose.Schema(
+  {
+    email: { type: String, unique: true, required: true, lowercase: true, trim: true },
+    passwordHash: { type: String, required: true },
+    firstName: { type: String },
+    lastName: { type: String },
+    gender: { type: String },
+    interestedIn: [{ type: String }],
+    bio: { type: String },
+
+    membershipTier: {
+      type: String,
+      enum: membershipTiers,
+      default: "INCEPTION"
+    },
+    membershipExpiresAt: { type: Date },
+
+    trustScore: { type: Number, default: 100, min: 0, max: 200 },
+
+    personality: personalitySchema,
+
+    onboardingCompleted: { type: Boolean, default: false },
+
+    isBlurredProfile: { type: Boolean, default: true }, // Inception / freemium behavior
+
+    createdAt: { type: Date, default: Date.now }
+  },
+  { timestamps: true }
+);
+
+export const User = mongoose.model("User", userSchema);
+/src/models/Match.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const matchSchema = new mongoose.Schema(
+  {
+    userA: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    userB: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    echoScore: { type: Number, min: 0, max: 100 },
+    isMysteryMatch: { type: Boolean, default: false },
+    status: {
+      type: String,
+      enum: ["PENDING", "ACCEPTED", "DECLINED"],
+      default: "PENDING"
+    },
+    createdByEvent: { type: String } // Reveal Night, Temptation Tuesday, etc.
+  },
+  { timestamps: true }
+);
+
+export const Match = mongoose.model("Match", matchSchema);
+/src/models/Event.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const eventSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true }, // Reveal Night, Temptation Tuesday, etc.
+    type: { type: String, required: true },
+    description: { type: String },
+    startsAt: { type: Date, required: true },
+    endsAt: { type: Date, required: true },
+    isActive: { type: Boolean, default: true }
+  },
+  { timestamps: true }
+);
+
+export const Event = mongoose.model("Event", eventSchema);
+/src/models/TrustEvent.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const trustEventSchema = new mongoose.Schema(
+  {
+    user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    type: {
+      type: String,
+      enum: [
+        "COMPLIMENT_RECEIVED",
+        "GHOSTING",
+        "REPORT_RECEIVED",
+        "REPORT_UPHELD",
+        "REPORT_DISMISSED",
+        "POSITIVE_FEEDBACK"
+      ],
+      required: true
+    },
+    delta: { type: Number, required: true },
+    meta: { type: Object }
+  },
+  { timestamps: true }
+);
+
+export const TrustEvent = mongoose.model("TrustEvent", trustEventSchema);
+/src/models/MembershipTier.js
+js
+Copy code
+import mongoose from "mongoose";
+
+const membershipTierSchema = new mongoose.Schema(
+  {
+    name: { type: String, unique: true, required: true },
+    pricePerMonth: { type: Number, required: true },
+    stripePriceId: { type: String },
+    features: [{ type: String }],
+    isFounding: { type: Boolean, default: false }
+  },
+  { timestamps: true }
+);
+
+export const MembershipTier = mongoose.model("MembershipTier", membershipTierSchema);
+7. Services
+/src/services/echoEngine.js
+js
+Copy code
+// Simple opposites-based ECHO engine; can be tuned later.
+export const calculateEchoScore = (userA, userB) => {
+  const traits = ["introversion", "structure", "spontaneity", "emotionalIntensity"];
+
+  let total = 0;
+  let count = 0;
+
+  for (const trait of traits) {
+    const a = userA.personality?.[trait];
+    const b = userB.personality?.[trait];
+    if (typeof a === "number" && typeof b === "number") {
+      const diff = Math.abs(a - (100 - b)); // opposite alignment
+      const traitScore = Math.max(0, 100 - diff); // closer to perfect opposite => higher score
+      total += traitScore;
+      count++;
+    }
+  }
+
+  if (count === 0) return 0;
+  return Math.round(total / count);
+};
+/src/services/trustTokenEngine.js
+js
+Copy code
+import { TrustEvent } from "../models/TrustEvent.js";
+import { User } from "../models/User.js";
+
+const CLAMP = (value, min, max) => Math.min(max, Math.max(min, value));
+
+export const recordTrustEvent = async (userId, type, delta, meta = {}) => {
+  const event = await TrustEvent.create({ user: userId, type, delta, meta });
+
+  const user = await User.findById(userId);
+  if (!user) return event;
+
+  const newScore = CLAMP((user.trustScore || 100) + delta, 0, 200);
+  user.trustScore = newScore;
+  await user.save();
+
+  return event;
+};
+
+// Simple decay mechanism — you can wire this to a cron later if desired.
+export const applyTrustDecay = async () => {
+  const users = await User.find({});
+  const DECAY_PER_MONTH = -2; // small decay if totally inactive
+
+  const updates = users.map(async (user) => {
+    const lastUpdated = user.updatedAt || user.createdAt;
+    const months =
+      (Date.now() - lastUpdated.getTime()) / (1000 * 60 * 60 * 24 * 30);
+
+    if (months > 1) {
+      const delta = Math.floor(months * DECAY_PER_MONTH);
+      user.trustScore = CLAMP((user.trustScore || 100) + delta, 0, 200);
+      return user.save();
+    }
+    return null;
+  });
+
+  await Promise.all(updates);
+};
+/src/services/paymentService.js
+js
+Copy code
+import Stripe from "stripe";
+import { config } from "../config/env.js";
+
+const stripe = config.stripeSecretKey ? new Stripe(config.stripeSecretKey) : null;
+
+export const createCheckoutSession = async ({ priceId, customerEmail, successUrl, cancelUrl }) => {
+  if (!stripe) {
+    throw new Error("Stripe is not configured");
+  }
+
+  const session = await stripe.checkout.sessions.create({
+    mode: "subscription",
+    line_items: [
+      {
+        price: priceId,
+        quantity: 1
+      }
+    ],
+    customer_email: customerEmail,
+    success_url: successUrl,
+    cancel_url: cancelUrl
+  });
+
+  return session;
+};
+8. Controllers
+/src/controllers/healthController.js
+js
+Copy code
+import { success } from "../utils/apiResponse.js";
+
+export const getHealth = async (req, res) => {
+  return success(res, { uptime: process.uptime(), timestamp: new Date() }, "Vela backend is healthy");
+};
+/src/controllers/authController.js
+js
+Copy code
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import { User } from "../models/User.js";
+import { config } from "../config/env.js";
+import { success, error } from "../utils/apiResponse.js";
+
+const signToken = (user) => {
+  return jwt.sign(
+    {
+      sub: user._id.toString(),
+      tier: user.membershipTier
+    },
+    config.jwtSecret,
+    { expiresIn: config.jwtExpiresIn }
+  );
+};
+
+export const register = async (req, res) => {
+  try {
+    const { email, password, firstName, lastName } = req.body;
+
+    const existing = await User.findOne({ email });
+    if (existing) {
+      return error(res, "Email already in use", 409);
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const user = await User.create({
+      email,
+      passwordHash,
+      firstName,
+      lastName,
+      membershipTier: "INCEPTION",
+      isBlurredProfile: true
+    });
+
+    const token = signToken(user);
+
+    return success(
+      res,
+      {
+        token,
+        user: {
+          id: user._id,
+          email: user.email,
+          membershipTier: user.membershipTier,
+          trustScore: user.trustScore
+        }
+      },
+      "Registered",
+      201
+    );
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+
+export const login = async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    const user = await User.findOne({ email });
+    if (!user) {
+      return error(res, "Invalid credentials", 401);
+    }
+
+    const ok = await bcrypt.compare(password, user.passwordHash);
+    if (!ok) {
+      return error(res, "Invalid credentials", 401);
+    }
+
+    const token = signToken(user);
+
+    return success(res, {
+      token,
+      user: {
+        id: user._id,
+        email: user.email,
+        membershipTier: user.membershipTier,
+        trustScore: user.trustScore
+      }
+    });
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+/src/controllers/userController.js
+js
+Copy code
+import { User } from "../models/User.js";
+import { success, error } from "../utils/apiResponse.js";
+
+export const getMe = async (req, res) => {
+  const user = req.user;
+  return success(res, {
+    id: user._id,
+    email: user.email,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    membershipTier: user.membershipTier,
+    trustScore: user.trustScore,
+    personality: user.personality,
+    onboardingCompleted: user.onboardingCompleted
+  });
+};
+
+export const updateProfile = async (req, res) => {
+  try {
+    const allowed = [
+      "firstName",
+      "lastName",
+      "bio",
+      "gender",
+      "interestedIn",
+      "personality",
+      "onboardingCompleted"
+    ];
+
+    const updates = {};
+    for (const key of allowed) {
+      if (key in req.body) updates[key] = req.body[key];
+    }
+
+    const updated = await User.findByIdAndUpdate(req.user._id, updates, {
+      new: true
+    });
+
+    return success(res, updated, "Profile updated");
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+/src/controllers/matchController.js
+js
+Copy code
+import { User } from "../models/User.js";
+import { Match } from "../models/Match.js";
+import { calculateEchoScore } from "../services/echoEngine.js";
+import { success, error } from "../utils/apiResponse.js";
+
+export const getEchoMatches = async (req, res) => {
+  try {
+    const me = await User.findById(req.user._id);
+    const others = await User.find({
+      _id: { $ne: me._id },
+      onboardingCompleted: true
+    });
+
+    const scored = others.map((other) => ({
+      user: other,
+      echoScore: calculateEchoScore(me, other)
+    }));
+
+    scored.sort((a, b) => b.echoScore - a.echoScore);
+
+    // Apply Inception freemium visibility:
+    // If user is still on INCEPTION, they get basic metadata & blurred state.
+    const isInception = me.membershipTier === "INCEPTION";
+
+    const matches = scored.slice(0, 50).map((item) => {
+      const base = {
+        id: item.user._id,
+        echoScore: item.echoScore,
+        membershipTier: item.user.membershipTier
+      };
+
+      if (isInception) {
+        return {
+          ...base,
+          firstName: item.user.firstName ? item.user.firstName[0] : null,
+          blurred: true
+        };
+      }
+
+      return {
+        ...base,
+        firstName: item.user.firstName,
+        lastName: item.user.lastName,
+        bio: item.user.bio,
+        blurred: false
+      };
+    });
+
+    return success(res, { matches });
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+
+export const createMysteryMatch = async (req, res) => {
+  try {
+    const me = req.user;
+    const { targetUserId, eventName } = req.body;
+
+    const target = await User.findById(targetUserId);
+    if (!target) return error(res, "Target user not found", 404);
+
+    const echoScore = calculateEchoScore(me, target);
+
+    const match = await Match.create({
+      userA: me._id,
+      userB: target._id,
+      echoScore,
+      isMysteryMatch: true,
+      createdByEvent: eventName || "Mystery Match"
+    });
+
+    return success(res, match, "Mystery match created", 201);
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+/src/controllers/eventController.js
+js
+Copy code
+import { Event } from "../models/Event.js";
+import { success, error } from "../utils/apiResponse.js";
+
+export const createEvent = async (req, res) => {
+  try {
+    const { name, type, description, startsAt, endsAt } = req.body;
+
+    const event = await Event.create({
+      name,
+      type,
+      description,
+      startsAt,
+      endsAt,
+      isActive: true
+    });
+
+    return success(res, event, "Event created", 201);
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+
+export const listActiveEvents = async (req, res) => {
+  try {
+    const now = new Date();
+    const events = await Event.find({
+      isActive: true,
+      startsAt: { $lte: now },
+      endsAt: { $gte: now }
+    }).sort({ startsAt: 1 });
+
+    return success(res, events);
+  } catch (err) {
+    return error(res, err.message);
+  }
+};
+(You can later specialize type to values like REVEAL_NIGHT, TEMPTATION_TUESDAY, DESIRE_VAULT, etc.)
+
+9. Routes
+/src/routes/healthRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { getHealth } from "../controllers/healthController.js";
+
+const router = Router();
+
+router.get("/", getHealth);
+
+export default router;
+/src/routes/authRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { register, login } from "../controllers/authController.js";
+
+const router = Router();
+
+router.post("/register", register);
+router.post("/login", login);
+
+export default router;
+/src/routes/userRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { getMe, updateProfile } from "../controllers/userController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
+
+const router = Router();
+
+router.get("/me", requireAuth, getMe);
+router.put("/me", requireAuth, updateProfile);
+
+export default router;
+/src/routes/matchRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { getEchoMatches, createMysteryMatch } from "../controllers/matchController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
+
+const router = Router();
+
+router.get("/echo", requireAuth, getEchoMatches);
+router.post("/mystery", requireAuth, createMysteryMatch);
+
+export default router;
+/src/routes/eventRoutes.js
+js
+Copy code
+import { Router } from "express";
+import { createEvent, listActiveEvents } from "../controllers/eventController.js";
+import { requireAuth } from "../middleware/authMiddleware.js";
+
+const router = Router();
+
+// later you can add admin guard; for now, require auth
+router.post("/", requireAuth, createEvent);
+router.get("/", requireAuth, listActiveEvents);
+
+export default router;
+/src/routes/index.js
+js
+Copy code
+import { Router } from "express";
+import healthRoutes from "./healthRoutes.js";
+import authRoutes from "./authRoutes.js";
+import userRoutes from "./userRoutes.js";
+import matchRoutes from "./matchRoutes.js";
+import eventRoutes from "./eventRoutes.js";
+
+const router = Router();
+
+router.use("/health", healthRoutes);
+router.use("/auth", authRoutes);
+router.use("/users", userRoutes);
+router.use("/matches", matchRoutes);
+router.use("/events", eventRoutes);
+
+export default router;
+10. Server bootstrap
+/src/server.js
+js
+Copy code
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import compression from "compression";
+import morgan from "morgan";
+
+import { connectDB } from "./config/db.js";
+import { config } from "./config/env.js";
+import routes from "./routes/index.js";
+import { notFoundHandler, errorHandler } from "./middleware/errorMiddleware.js";
+
+const app = express();
+
+// Core middleware
+app.use(helmet());
+app.use(compression());
+app.use(
+  cors({
+    origin: config.clientUrl || "*",
+    credentials: true
+  })
+);
+app.use(express.json({ limit: "10mb" }));
+app.use(morgan("dev"));
+
+// API routes
+app.use("/api", routes);
+
+// Health root (optional)
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    message: "VELA backend root",
+    env: config.nodeEnv
+  });
+});
+
+// Error handlers
+app.use(notFoundHandler);
+app.use(errorHandler);
+
+// Start
+const start = async () => {
+  await connectDB();
+  app.listen(config.port, () => {
+    console.log(`[server] VELA backend listening on port ${config.port}`);
+  });
+};
+
+start();
